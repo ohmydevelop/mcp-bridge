@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -120,15 +121,47 @@ func (b *Bridge) configureTrigger(f *Flow, in flowInput, rev int, p Principal) e
 		if err = b.checkBackgroundTools(p, def); err != nil {
 			return err
 		}
+		if f.Handler != nil && f.Handler.ID != in.Handler.ID && f.Promotion.active() && in.Promotion == nil {
+			return errors.New("supply a new promotion policy when changing handler identity")
+		}
 		f.Handler = in.Handler
 	}
 	if in.Replay != nil {
 		f.Replay = *in.Replay
 	}
 	if in.Promotion != nil {
+		if in.Promotion.Mode != "" && in.Promotion.Mode != "manual" {
+			return errors.New("unknown promotion mode")
+		}
+		policy := in.Promotion
+		if len(policy.Controls)+len(policy.Defects)+len(policy.Blind) > 0 {
+			if policy.Mode != "manual" || len(policy.Controls) == 0 || len(policy.Defects) == 0 || len(policy.Blind) == 0 {
+				return invalid("suite review requires manual mode, blind cases, defects and controls")
+			}
+			seen := map[toolVersion]bool{}
+			for _, group := range [][]toolVersion{policy.Controls, policy.Defects} {
+				for _, ref := range group {
+					if seen[ref] || ref.Revision < 1 {
+						return invalid("expected distinct pinned challenge revisions")
+					}
+					seen[ref] = true
+					d, _, err := b.readVersion(ref, p)
+					if err != nil {
+						return err
+					}
+					if err = b.checkBackgroundTools(p, d); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if !equal(in.Promotion, f.Promotion) {
+			f.SuiteRevision++
+			f.Learned = nil
+		}
 		f.Promotion = in.Promotion
 	}
-	if f.Promotion != nil && f.Promotion.Enabled {
+	if f.Promotion.active() {
 		if f.Handler == nil || !f.Replay || len(f.Promotion.Holdout) == 0 || (f.Promotion.Metric != "reads" && f.Promotion.Metric != "output_bytes") {
 			return errors.New("automatic promotion requires handler, replay, independent holdout and metric")
 		}
@@ -141,11 +174,12 @@ func triggerView(f Flow, rev int) Object {
 	if f.Schedule == nil {
 		w = triggerWhen{Type: "event", Source: f.Source, Event: f.Name, Filter: f.Filter, Mode: f.Mode}
 	}
-	return Object{"trigger_id": f.ID, "revision": rev, "when": w, "destination_id": f.Destination, "disabled": f.Disabled, "handler": f.Handler, "skill_ref": f.Skill, "instruction": f.Instruction, "replay": f.Replay, "automatic_promotion": f.Promotion != nil && f.Promotion.Enabled}
+	return Object{"trigger_id": f.ID, "revision": rev, "when": w, "destination_id": f.Destination, "disabled": f.Disabled, "handler": f.Handler, "skill_ref": f.Skill, "instruction": f.Instruction, "replay": f.Replay, "instance": f.Instance, "suite_revision": f.SuiteRevision, "automatic_promotion": f.Promotion.active() && f.Promotion.Mode != "manual"}
 }
 
 func (b *Bridge) triggerQueries(v *view) {
 	p := v.user
+	b.reviewTools(v)
 	tool(v, "run_trigger_now", "For an explicit request to execute or test-send, enqueue one real delivery through an enabled trigger. For an event trigger supply a matching stored event_id. dry_run previews without execution or delivery. Reuse request_id when retrying the same send. For the receipt call get_trigger with the returned run_id, trigger_id and wait_ms.", func(ctx context.Context, in manualRunInput) (any, error) { return b.runNow(ctx, p, in) })
 	tool(v, "list_triggers", "List your triggers and their current revisions.", func(_ context.Context, in struct {
 		Offset int `json:"offset,omitempty"`
@@ -227,11 +261,25 @@ func (b *Bridge) triggerQueries(v *view) {
 			return nil, err
 		}
 		out := Object{"trigger": triggerView(f, rev), "revision": rev, "runs": runs, "deliveries": deliveries}
-		var candidate int
+		var candidate, config, samples int
 		var decision string
-		err = b.store.DB.QueryRow("SELECT candidate,result FROM trigger_reviews WHERE instance=? ORDER BY rowid DESC LIMIT 1", f.Instance).Scan(&candidate, &decision)
+		err = b.store.DB.QueryRow("SELECT candidate,result,config,samples FROM trigger_reviews WHERE instance=? ORDER BY rowid DESC LIMIT 1", f.Instance).Scan(&candidate, &decision, &config, &samples)
 		if err == nil {
-			out["review"] = Object{"revision": candidate, "decision": decision}
+			out["review"] = reviewView(f.Instance, candidate, config, samples, decision)
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		var failure string
+		err = b.store.DB.QueryRow(`SELECT json_extract(result,'$.failure_reason') FROM trigger_reviews WHERE instance=? AND CASE WHEN json_valid(result) THEN json_extract(result,'$.failure_reason') IS NOT NULL ELSE 0 END ORDER BY rowid DESC LIMIT 1`, f.Instance).Scan(&failure)
+		if err == nil {
+			out["last_review_failure"] = failure
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		var summary []byte
+		err = b.store.DB.QueryRow("SELECT report FROM suite_reviews WHERE instance=? ORDER BY rowid DESC LIMIT 1", f.Instance).Scan(&summary)
+		if err == nil {
+			out["suite_review"] = json.RawMessage(summary)
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -326,12 +374,13 @@ func (b *Bridge) migrateTriggers() error {
 }
 
 type invocation struct {
-	Args        Object       `json:"arguments"`
-	Handler     *toolVersion `json:"handler,omitempty"`
-	Destination string       `json:"destination_id"`
-	Instruction string       `json:"instruction,omitempty"`
-	Skill       string       `json:"skill_ref,omitempty"`
-	Replay      bool         `json:"replay,omitempty"`
+	SuiteRevision int          `json:"suite_revision,omitempty"`
+	Args          Object       `json:"arguments"`
+	Handler       *toolVersion `json:"handler,omitempty"`
+	Destination   string       `json:"destination_id"`
+	Instruction   string       `json:"instruction,omitempty"`
+	Skill         string       `json:"skill_ref,omitempty"`
+	Replay        bool         `json:"replay,omitempty"`
 }
 
 func (in invocation) deliveryBody(id, trigger string) Object {
@@ -354,7 +403,7 @@ func (b *Bridge) queueTrigger(tx *sql.Tx, f Flow, key string, args Object) error
 func (b *Bridge) enqueueRun(tx *sql.Tx, f Flow, instance, id string, args Object) error {
 	args["trigger_id"] = f.ID
 	args["run_id"] = id
-	in := invocation{Args: args, Handler: f.Handler, Destination: f.Destination, Skill: f.Skill, Instruction: f.Instruction, Replay: f.Replay}
+	in := invocation{SuiteRevision: f.SuiteRevision, Args: args, Handler: f.Handler, Destination: f.Destination, Skill: f.Skill, Instruction: f.Instruction, Replay: f.Replay}
 	raw, err := b.store.Seal("run", id, in)
 	if err != nil {
 		return err
@@ -438,7 +487,7 @@ func (b *Bridge) runDetails(p Principal, trigger, id string) (Object, error) {
 	if err = b.store.Decode("run", id, raw, &in); err != nil {
 		return nil, err
 	}
-	r := Object{"run_id": id, "status": status, "handler": in.Handler}
+	r := Object{"run_id": id, "status": status, "handler": in.Handler, "suite_revision": in.SuiteRevision}
 	if in.Replay {
 		r["arguments"] = in.Args
 	}
@@ -448,6 +497,13 @@ func (b *Bridge) runDetails(p Principal, trigger, id string) (Object, error) {
 			return nil, err
 		}
 		r["processing"] = result
+	}
+	var review []byte
+	err = b.store.DB.QueryRow("SELECT report FROM suite_reviews WHERE run=? AND suite=?", id, in.SuiteRevision).Scan(&review)
+	if err == nil {
+		r["suite_review"] = json.RawMessage(review)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
 	}
 	var delivery string
 	err = b.store.DB.QueryRow("SELECT status FROM deliveries WHERE id=?", id).Scan(&delivery)

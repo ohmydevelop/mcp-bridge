@@ -48,10 +48,18 @@ type replayCase struct {
 	Calls     []recordedRead `json:"calls,omitempty"`
 }
 type promotionPolicy struct {
-	Enabled bool         `json:"enabled"`
-	Metric  string       `json:"metric,omitempty"`
-	Fields  []string     `json:"required_data_fields,omitempty"`
-	Holdout []replayCase `json:"holdout,omitempty"`
+	Mode     string        `json:"mode,omitempty"`
+	Blind    []replayCase  `json:"blind,omitempty"`
+	Defects  []toolVersion `json:"defects,omitempty"`
+	Controls []toolVersion `json:"controls,omitempty"`
+	Enabled  bool          `json:"enabled,omitempty"`
+	Metric   string        `json:"metric,omitempty"`
+	Fields   []string      `json:"required_data_fields,omitempty"`
+	Holdout  []replayCase  `json:"holdout,omitempty"`
+}
+
+func (policy *promotionPolicy) active() bool {
+	return policy != nil && (policy.Enabled || policy.Mode == "manual")
 }
 
 func (b *Bridge) checkBackgroundTools(p Principal, def Binding) error {
@@ -178,7 +186,7 @@ func (b *Bridge) reviewCandidates(ctx context.Context) error {
 	}
 	var firstError error
 	for _, f := range flows {
-		if f.Disabled || f.Handler == nil || f.Promotion == nil || !f.Promotion.Enabled {
+		if f.Disabled || f.Handler == nil || !f.Promotion.active() {
 			continue
 		}
 		if err = b.reviewCandidate(ctx, f); err != nil && firstError == nil {
@@ -209,13 +217,26 @@ func (b *Bridge) reviewCandidate(ctx context.Context, f Flow) error {
 	if err != nil {
 		return err
 	}
-	err = b.store.DB.QueryRow("SELECT count(*) FROM trigger_reviews WHERE instance=? AND candidate=? AND config=? AND samples=?", f.Instance, rev, config, samples).Scan(&done)
+	err = b.store.DB.QueryRow(`SELECT count(*) FROM trigger_reviews WHERE instance=? AND candidate=? AND config=? AND
+        (samples=? OR CASE WHEN json_valid(result) THEN json_extract(result,'$.decision')='rejected' ELSE 0 END)`, f.Instance, rev, config, samples).Scan(&done)
 	if err != nil || done != 0 {
 		return err
 	}
-	decision, err := b.evaluate(ctx, f, def, rev)
+	details := Object{"baseline_revision": f.Handler.Revision, "suite_revision": f.SuiteRevision, "metric": f.Promotion.Metric}
+	decision, err := b.evaluate(ctx, f, def, rev, details)
 	if err != nil {
 		return err
+	}
+	if f.Promotion.Mode == "manual" {
+		if decision == "promoted" {
+			decision = "pending_approval"
+		}
+		details["decision"] = decision
+		if decision != "pending_approval" {
+			details["failure_reason"] = decision
+		}
+		raw, _ := json.Marshal(details)
+		decision = string(raw)
 	}
 	return b.commitReview(ctx, f, config, def.ID, rev, samples, decision)
 }
@@ -254,7 +275,7 @@ func (b *Bridge) commitReview(ctx context.Context, f Flow, config int, tool stri
 	}
 	return tx.Commit()
 }
-func (b *Bridge) evaluate(ctx context.Context, f Flow, def Binding, rev int) (string, error) {
+func (b *Bridge) evaluate(ctx context.Context, f Flow, def Binding, rev int, details Object) (string, error) {
 	p := Principal{f.Owner}
 	old, _, err := b.readVersion(*f.Handler, p)
 	if err != nil {
@@ -290,6 +311,9 @@ func (b *Bridge) evaluate(ctx context.Context, f Flow, def Binding, rev int) (st
 		if !in.Replay || in.Handler == nil || *in.Handler != *f.Handler {
 			continue
 		}
+		if _, corrected := f.Learned[id]; corrected {
+			continue
+		}
 		cases = append(cases, replayCase{in.Args, rec.Result, rec.Calls})
 		seen[caseKey(in.Args)] = true
 	}
@@ -298,7 +322,7 @@ func (b *Bridge) evaluate(ctx context.Context, f Flow, def Binding, rev int) (st
 	if err != nil {
 		return "", err
 	}
-	if len(cases) == 0 {
+	if len(cases) == 0 && len(f.Learned) == 0 {
 		return "no baseline samples", nil
 	}
 	for _, h := range f.Promotion.Holdout {
@@ -309,38 +333,48 @@ func (b *Bridge) evaluate(ctx context.Context, f Flow, def Binding, rev int) (st
 		seen[key] = true
 		cases = append(cases, h)
 	}
-	var improved bool
-	for _, s := range cases {
-		cost := func(d Binding, version int) (int, bool) {
-			record := executionRecord{Offline: true, Reads: s.Calls, used: map[int]bool{}}
-			out, err := b.handleInput(ctx, p, d, version, s.Arguments, &record)
-			if err != nil || !validReplayOutput(out, s.Expected, f.Promotion.Fields) {
-				return 0, false
-			}
-			if f.Promotion.Metric == "reads" {
-				return record.Count, true
-			}
-			raw, _ := json.Marshal(out)
-			return len(raw), true
-		}
-		a, ok := cost(old, f.Handler.Revision)
-		if !ok {
+	historical := len(cases) - len(f.Promotion.Holdout)
+	for _, sample := range f.Learned {
+		cases = append(cases, sample)
+	}
+	improved := false
+	baselineTotal, candidateTotal := 0, 0
+	for i, sample := range cases {
+		a, valid, err := b.scoreCase(ctx, p, old, f.Handler.Revision, sample, f.Promotion)
+		if err != nil || !valid && (i < historical || f.Promotion.Mode != "manual") {
 			return "baseline mismatch", nil
 		}
-		c, ok := cost(def, rev)
-		if !ok {
+		c, correct, err := b.scoreCase(ctx, p, def, rev, sample, f.Promotion)
+		if err != nil || !correct {
 			return "candidate mismatch or unrecorded read", nil
 		}
 		if c > a {
 			return "metric regression", nil
 		}
-		improved = improved || c < a
+		improved = improved || c < a || !valid
+		baselineTotal += a
+		candidateTotal += c
 	}
+	details["baseline_cost"] = baselineTotal
+	details["candidate_cost"] = candidateTotal
+	details["passed_samples"] = len(cases)
+	details["correctness"] = "passed"
 	if !improved {
 		return "no improvement", nil
 	}
 	return "promoted", nil
 }
+func (b *Bridge) scoreCase(ctx context.Context, p Principal, d Binding, revision int, s replayCase, policy *promotionPolicy) (int, bool, error) {
+	record := executionRecord{Offline: true, Reads: s.Calls, used: map[int]bool{}}
+	out, err := b.handleInput(ctx, p, d, revision, s.Arguments, &record)
+	cost := record.Count
+	if policy.Metric == "output_bytes" {
+		raw, _ := json.Marshal(out)
+		cost = len(raw)
+	}
+	return cost, validReplayOutput(out, s.Expected, policy.Fields), err
+}
+
 func caseKey(args Object) string {
 	input := Object{}
 	for k, v := range args {

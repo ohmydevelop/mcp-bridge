@@ -36,22 +36,24 @@ type Destination struct {
 	Grants      []string `json:"grants,omitempty"`
 }
 type Flow struct {
-	resetClock  bool
-	Instance    string           `json:"instance,omitempty"`
-	Schedule    *triggerWhen     `json:"schedule,omitempty"`
-	Handler     *toolVersion     `json:"handler,omitempty"`
-	Replay      bool             `json:"replay,omitempty"`
-	Promotion   *promotionPolicy `json:"promotion,omitempty"`
-	Mode        string           `json:"mode,omitempty"`
-	ID          string           `json:"id"`
-	Source      string           `json:"source_id"`
-	Name        string           `json:"event_name"`
-	Destination string           `json:"destination_id"`
-	Filter      Object           `json:"filter,omitempty"`
-	Instruction string           `json:"instruction,omitempty"`
-	Skill       string           `json:"skill_ref,omitempty"`
-	Owner       string           `json:"owner,omitempty"`
-	Disabled    bool             `json:"disabled,omitempty"`
+	SuiteRevision int                   `json:"suite_revision,omitempty"`
+	Learned       map[string]replayCase `json:"learned,omitempty"`
+	resetClock    bool
+	Instance      string           `json:"instance,omitempty"`
+	Schedule      *triggerWhen     `json:"schedule,omitempty"`
+	Handler       *toolVersion     `json:"handler,omitempty"`
+	Replay        bool             `json:"replay,omitempty"`
+	Promotion     *promotionPolicy `json:"promotion,omitempty"`
+	Mode          string           `json:"mode,omitempty"`
+	ID            string           `json:"id"`
+	Source        string           `json:"source_id"`
+	Name          string           `json:"event_name"`
+	Destination   string           `json:"destination_id"`
+	Filter        Object           `json:"filter,omitempty"`
+	Instruction   string           `json:"instruction,omitempty"`
+	Skill         string           `json:"skill_ref,omitempty"`
+	Owner         string           `json:"owner,omitempty"`
+	Disabled      bool             `json:"disabled,omitempty"`
 }
 type Occurrence struct {
 	ID        string `json:"eventId"`

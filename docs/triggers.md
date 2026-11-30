@@ -116,3 +116,33 @@ make build
 mkdir -p bin/trace
 python3 tests/terminal_agents.py --output bin/trace/terminal-agents.json
 ```
+
+## Manual handler approval and validation-suite review
+
+Set `replay: true` and `promotion.mode: "manual"` on an owned trigger with a pinned Python handler. Configure `metric` and `holdout` as above. Existing `enabled: true` policies continue to promote passing candidates automatically. Save a new handler revision with `bridge_save_tool` and inspect `get_trigger.review`. A passing manual review includes the baseline and candidate revisions, suite revision, cost on both sides, passed sample count and a `review_id`.
+
+Pass the exact ID to `review_trigger_candidate` with `trigger_id` and `decision` set to `approve` or `reject`. Approving changes the handler pinned to the trigger. Repeating that decision returns its receipt. Changes to the trigger, candidate, or validation suite invalidate pending approvals. To roll back, call `save_trigger` with the current trigger revision, previous handler reference and `promotion: {"enabled":false}`.
+
+For automatic suite updates, set the following fields under the manual promotion policy before deploying the maintenance worker:
+
+| Field | Value |
+| --- | --- |
+| `blind` | Independent labeled replay cases in the same format as `holdout` |
+| `controls` | Pinned, known-correct tool revisions |
+| `defects` | Pinned implementations with independently known faults |
+
+Use a dedicated worker queue per trigger. Register a CLI destination using `sys.executable` with arguments `suite_worker.py --db QUEUE --trigger TRIGGER --enqueue` and JSON input. Route `bridge.builtin/trigger.run.completed` to it, filtered by the business trigger ID. Run the worker from the repository with the same database and local Bridge identity:
+
+```sh
+python3 examples/qa-maintenance/suite_worker.py --db "$QUEUE" --trigger "$TRIGGER" \
+  --adapter examples/devboard-review/adapter.py --state "$STATE" --binary bin/mcp-bridge \
+  --proposer python3 examples/qa-maintenance/propose_input.py codex
+```
+
+Use a private directory for the queue. The worker sends the selected evidence to the configured proposer when the trusted reference output differs from the recorded output. The adapter implements `evidence(receipt)`, `expected(sample)` and `replay_case(sample)`. The proposer reads JSON on stdin and writes one synthetic input to stdout. Only the trusted owner-side adapter labels it. Bridge checks the old suite, replays the failure, compares the proposed input against independent faulty implementations and validates correct controls before accepting it. Successful suite updates take effect immediately and trigger fresh handler reviews. Inspect `get_trigger.suite_review` or supply the original `run_id` for that run's decision. Retired triggers follow the same archive expiry as other run evidence.
+
+### Reproduce the DevBoard pilot
+
+`make build && python3 tests/devboard_review.py` starts a temporary Bridge, a three-card DevBoard fixture and a CLI report writer. The program introduces a lost processing reason, updates the suite, restarts the daemon and exercises rejection, stale approval, approval, rollback and incomplete-card handling. Add `--codex codex` to generate the proposed input with Codex from synthetic evidence. The default run uses a fixed proposal for repeatable CI. The JSON report contains the originating run, scores, blind result and approved version. Production rollout requires registering the selected handler and choosing the production output path separately.
+
+The [recorded pilot result](devboard-review-pilot.json) used Codex to propose a test input and a prewritten handler fix to exercise owner approval. It records the suite upgrade, the additional faulty implementation detected, the correct control result, costs across three replay cases and the next run's read count.

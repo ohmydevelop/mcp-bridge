@@ -12,6 +12,7 @@ check: build
 	python3 tests/trigger_intent.py
 	python3 tests/qa_execute_script.py
 	python3 tests/qa_trigger_replay.py
+	python3 tests/devboard_review.py
 release:
 	python3 deploy/package.py
 

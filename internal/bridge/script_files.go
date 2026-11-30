@@ -164,7 +164,8 @@ func (b *Bridge) pruneScripts(ctx context.Context) error {
 				var id string
 				var data []byte
 				var pin struct {
-					Handler *toolVersion `json:"handler"`
+					Handler   *toolVersion     `json:"handler"`
+					Promotion *promotionPolicy `json:"promotion"`
 				}
 				if err = rows.Scan(&id, &data); err == nil {
 					err = b.store.Decode(q.kind, id, data, &pin)
@@ -175,6 +176,14 @@ func (b *Bridge) pruneScripts(ctx context.Context) error {
 				}
 				if pin.Handler != nil {
 					delete(candidates, *pin.Handler)
+				}
+				if pin.Promotion != nil {
+					for _, ref := range pin.Promotion.Controls {
+						delete(candidates, ref)
+					}
+					for _, ref := range pin.Promotion.Defects {
+						delete(candidates, ref)
+					}
 				}
 				if len(candidates) == 0 {
 					break

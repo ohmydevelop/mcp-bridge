@@ -1,0 +1,38 @@
+{
+  "proposer": "codex",
+  "data_source": "synthetic DevBoard cards",
+  "next_run_reads": 4,
+  "next_run_suite": 2,
+  "suite_review": {
+    "active_suite_revision": 2,
+    "additional_defects": [
+      "bridge.builtin/drops_first@1"
+    ],
+    "blind_cases": 1,
+    "correct_controls_passed": 1,
+    "decision": "promoted",
+    "handler_revision": 1,
+    "proposal_digest": "079436eeaaf54cb366d2b6a38c78464ddacadbe66f228037317f9ac935fbc690",
+    "reason": "improved",
+    "run_id": "4ba49d81b4b4462679ad21be81cc746f0463693afab210b84708d8b864c6729d",
+    "suite_revision": 1
+  },
+  "handler_review": {
+    "baseline_cost": 12,
+    "baseline_revision": 1,
+    "candidate_cost": 12,
+    "correctness": "passed",
+    "decision": "pending_approval",
+    "metric": "reads",
+    "passed_samples": 3,
+    "review_id": "2fb88fab-4b1f-44ee-9ebd-ca93eca35fbf/2/4/1",
+    "revision": 4,
+    "suite_revision": 2
+  },
+  "approved_handler": {
+    "revision": 4,
+    "tool_id": "bridge.builtin/daily"
+  },
+  "rollback_verified": true,
+  "final_run": "71e26f8275f296d0f20a1239130c369ffb19362e5fc72f3058fc25596fac9598"
+}

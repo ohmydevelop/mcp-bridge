@@ -65,6 +65,7 @@ func Open(dir string, key []byte) (*Store, error) {
  CREATE INDEX IF NOT EXISTS run_queue ON trigger_runs(status,created);
  CREATE INDEX IF NOT EXISTS run_history ON trigger_runs(instance,created);
  CREATE TABLE IF NOT EXISTS trigger_reviews(instance TEXT,candidate INTEGER,config INTEGER,samples INTEGER,result TEXT,PRIMARY KEY(instance,candidate,config,samples));
+ CREATE TABLE IF NOT EXISTS suite_reviews(instance TEXT,run TEXT,suite INTEGER,report BLOB NOT NULL,snapshot BLOB,PRIMARY KEY(instance,run,suite));
  CREATE TABLE IF NOT EXISTS trigger_clock(instance TEXT PRIMARY KEY, checked INTEGER);
  CREATE TABLE IF NOT EXISTS local_deliveries(id TEXT PRIMARY KEY REFERENCES deliveries(id),kind TEXT NOT NULL,result BLOB);
  CREATE TABLE IF NOT EXISTS script_versions(id TEXT,revision INTEGER,hash TEXT NOT NULL,retired_at INTEGER,PRIMARY KEY(id,revision));

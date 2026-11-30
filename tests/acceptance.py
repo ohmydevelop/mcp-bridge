@@ -147,7 +147,7 @@ def main():
             assert a.init["protocolVersion"]==version
             normal,producer,basic=(HttpAgent(base,tokens[k]) for k in ("reader","producer","basic"))
             names=lambda client:{t["name"] for t in client.rpc("tools/list",{})["tools"]}
-            business={"bridge_execute_script","search_tools","call_tool","search_skills","get_skill","search_event_types","save_trigger","run_trigger_now","get_trigger","bridge_get_tool","list_triggers","delete_trigger"}
+            business={"bridge_execute_script","search_tools","call_tool","search_skills","get_skill","search_event_types","save_trigger","run_trigger_now","get_trigger","bridge_get_tool","list_triggers","delete_trigger","review_trigger_candidate","review_trigger_suite"}
             mgmt={"bridge_create_source","bridge_update_source","bridge_delete_source","bridge_save_tool","bridge_delete_tool","bridge_save_destination","bridge_delete_destination","bridge_get_status","bridge_list_sources"}
             mgmt.add("bridge_begin_oauth")
             assert names(basic)==names(normal)==business|mgmt

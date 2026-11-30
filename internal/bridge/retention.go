@@ -56,6 +56,7 @@ func (b *Bridge) pruneRetired(ctx context.Context) error {
 			{"DELETE FROM local_deliveries WHERE id IN (SELECT id FROM deliveries WHERE flow GLOB ?)", archive},
 			{"DELETE FROM deliveries WHERE flow GLOB ?", archive},
 			{"DELETE FROM trigger_runs WHERE instance=?", instance},
+			{"DELETE FROM suite_reviews WHERE instance=?", instance},
 			{"DELETE FROM trigger_reviews WHERE instance=?", instance},
 			{"DELETE FROM retired_instances WHERE instance=?", instance},
 		} {
