@@ -3,8 +3,10 @@ package bridge
 import (
 	"context"
 	"newmcp/mcp-bridge/internal/storage"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 type searchHit struct {
@@ -37,14 +39,104 @@ func (h searchHit) rank(query string) int {
 	}
 	return rank
 }
+
+// A business reference is an argument to a lookup, not part of the tool name.
+var issueKey = regexp.MustCompile(`\b[A-Z][A-Z0-9]*-[0-9]+\b`)
+var lookupWords = strings.NewReplacer("工单", " issue ", "读取", " get ", "查看", " get ", "详情", " get ", "删除", " delete ", "创建", " create ", "更新", " update ", "列表", " list ")
+
+func words(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+}
+
+func toolQueryWords(query string) []string {
+	terms := words(lookupWords.Replace(issueKey.ReplaceAllString(query, " issue ")))
+	seen := map[string]bool{}
+	unique := terms[:0]
+	for _, term := range terms {
+		switch term {
+		case "a", "an", "the", "to", "of", "for", "in", "on", "and", "please", "me":
+			continue
+		}
+		if !seen[term] {
+			unique = append(unique, term)
+			seen[term] = true
+		}
+	}
+	return unique
+}
+
+func (h searchHit) toolScore(q string, terms []string) int {
+	if q == "" || strings.EqualFold(h.id, q) {
+		return 1000000
+	}
+	if strings.EqualFold(h.name, q) {
+		return 999999
+	}
+	for _, alias := range h.aliases {
+		if strings.EqualFold(alias, q) {
+			return 999999
+		}
+	}
+	source, _, _ := strings.Cut(h.id, "/")
+	if strings.EqualFold(source, q) {
+		return 999998
+	}
+	name := words(h.name)
+	aliases := words(strings.Join(h.aliases, " "))
+	description := words(h.description)
+	score := 0
+	for _, term := range terms {
+		switch {
+		case member(name, term) || member(aliases, term):
+			score += 20
+		case member(description, term):
+			score += 3
+		}
+	}
+	// Preserve configured aliases and literal substrings, including languages without spaces.
+	if strings.Contains(strings.ToLower(h.name), q) {
+		score += 5
+	}
+	for _, a := range h.aliases {
+		a = strings.TrimSpace(strings.ToLower(a))
+		if a != "" && (strings.Contains(q, a) || strings.Contains(a, q)) {
+			score += 5
+			break
+		}
+	}
+	if strings.Contains(strings.ToLower(h.description), q) {
+		score++
+	}
+	if score == 0 {
+		return 0
+	}
+	if member(terms, strings.ToLower(source)) {
+		score += 10
+	}
+	// Prefer direct lookup over mutations when only the subject was specified.
+	if len(name) == 2 && member(name, "get") {
+		score += 2
+	}
+	return score*100 - min(len(name), 99)
+}
+
 func searchPage(key string, hits []searchHit, q inputQuery) Object {
 	type match struct {
 		hit  searchHit
 		rank int
 	}
 	var matches []match
+	query := strings.ToLower(strings.TrimSpace(q.Query))
+	var terms []string
+	if key == "tools" {
+		terms = toolQueryWords(q.Query)
+	}
 	for _, h := range hits {
-		if r := h.rank(q.Query); r < 4 {
+		if key == "tools" {
+			if score := h.toolScore(query, terms); score > 0 {
+				matches = append(matches, match{h, -score})
+			}
+		} else if r := h.rank(q.Query); r < 4 {
 			matches = append(matches, match{h, r})
 		}
 	}

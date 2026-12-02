@@ -103,7 +103,7 @@ func (b *Bridge) server(p Principal) *mcp.Server {
 		out, n := page(items, q.Offset)
 		return Object{"sources": out, "next_offset": n}, nil
 	})
-	tool(v, "search_tools", "Find a business tool by intent, optionally within one source. Use call_tool with the returned ID and schema.", func(ctx context.Context, q inputQuery) (any, error) { return b.searchTools(p, q) })
+	tool(v, "search_tools", "Search for a business operation, optionally within source_id. Put record identifiers in call_tool arguments. To browse a source, list it with bridge_list_sources then pass its source_id with an empty query.", func(ctx context.Context, q inputQuery) (any, error) { return b.searchTools(p, q) })
 	mcp.AddTool(s, &mcp.Tool{Name: "call_tool", Description: "Call a discovered tool using its source-qualified ID. Codex reads use the current turn automatically. Supply task_scope to override."}, func(ctx context.Context, req *mcp.CallToolRequest, in struct {
 		TaskScope string `json:"task_scope,omitempty"`
 		ID        string `json:"tool_id"`
